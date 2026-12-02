@@ -1,5 +1,5 @@
 import { Link, Outlet, useRouterState } from '@tanstack/react-router'
-import { chapters, references, totalLessons } from '@/content/manifest'
+import { chapters, references, readings, totalLessons } from '@/content/manifest'
 import { useProgress } from '@/lib/progress'
 import { Toc } from './Toc'
 
@@ -63,6 +63,7 @@ function Topbar() {
 
       <nav className="ml-auto hidden items-center gap-1 md:flex">
         <TopLink splat="lessons/0001-first-api-call">课程</TopLink>
+        <TopLink splat="readings/poteto-methodology">阅读</TopLink>
         <TopLink splat="reference/api-response">速查</TopLink>
         <a
           className="rounded-md px-3 py-1.5 text-[0.9rem] text-ink-soft no-underline hover:bg-subtle hover:text-ink"
@@ -158,6 +159,24 @@ function Sidebar({ pathname }: { pathname: string }) {
           </div>
         )
       })}
+
+      <div className="mb-2 px-2.5 text-[0.72rem] font-semibold uppercase tracking-[0.1em] text-ink-faint">
+        课外阅读
+      </div>
+      {readings.map((item) => (
+        <Link
+          key={item.slug}
+          to="/$"
+          params={{ _splat: item.slug }}
+          className={[
+            'mb-0.5 flex items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 no-underline',
+            pathname === `/${item.slug}` ? 'bg-[#ececea] font-semibold' : 'text-ink-soft hover:bg-subtle',
+          ].join(' ')}
+        >
+          <span>{item.title}</span>
+          <span className="shrink-0 text-[0.68rem] text-ink-faint">{item.badge}</span>
+        </Link>
+      ))}
 
       <div className="mb-2 px-2.5 text-[0.72rem] font-semibold uppercase tracking-[0.1em] text-ink-faint">
         速查卡

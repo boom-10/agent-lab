@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
-import { chapters, references, totalLessons, plannedLessons } from '@/content/manifest'
+import { chapters, references, readings, totalLessons, plannedLessons } from '@/content/manifest'
 import { useProgress } from '@/lib/progress'
 
 export const Route = createFileRoute('/')({
@@ -97,6 +97,30 @@ function Home() {
           </section>
         )
       })}
+
+      <section className="not-prose mb-8">
+        <div className="mb-3 border-b border-line pb-2">
+          <h2 className="m-0 text-[1.15rem] font-bold tracking-tight">课外阅读</h2>
+          <p className="m-0 mt-0.5 text-[0.85rem] text-ink-soft">
+            别人的一手材料和方法论。读完能回答「生产上的 Agent 长什么样」，不占章节进度
+          </p>
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {readings.map((item) => (
+            <Link
+              key={item.slug}
+              to="/$"
+              params={{ _splat: item.slug }}
+              className="block rounded-xl border border-line bg-panel px-4 py-3 no-underline transition-colors hover:border-accent-line hover:bg-accent-soft"
+            >
+              <span className="text-[0.93rem] font-semibold text-ink">{item.title}</span>
+              {item.minutes && (
+                <span className="ml-2 font-mono text-[0.7rem] text-ink-faint">{item.minutes}m</span>
+              )}
+            </Link>
+          ))}
+        </div>
+      </section>
 
       <section className="not-prose mb-8">
         <div className="mb-3 border-b border-line pb-2">

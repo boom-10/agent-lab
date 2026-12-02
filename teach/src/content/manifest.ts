@@ -282,8 +282,18 @@ export const references: Lesson[] = [
 
 /* ─────────── 派生数据 ─────────── */
 
+/** 课外阅读：别人的一手材料、方法论，不占章节 */
+export const readings: Lesson[] = [
+  {
+    slug: 'readings/poteto-methodology',
+    title: '土豆姐的 Bot 方法论',
+    badge: '课外',
+    minutes: 40,
+  },
+]
+
 export const flatLessons: Lesson[] = chapters.flatMap((c) => c.items)
-export const allItems: Lesson[] = [...flatLessons, ...references]
+export const allItems: Lesson[] = [...flatLessons, ...references, ...readings]
 
 export function findLesson(slug: string): Lesson | undefined {
   return allItems.find((d) => d.slug === slug)

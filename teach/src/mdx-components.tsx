@@ -2,6 +2,15 @@ import type { MDXComponents } from 'mdx/types'
 import { Quiz } from '@/components/Quiz'
 import { BufferDemo } from '@/components/BufferDemo'
 import { CodeBlock } from '@/components/CodeBlock'
+import {
+  Figure,
+  TrustLadder,
+  TwoLoops,
+  TrustSteps,
+  ClosedLoop,
+  FixPriority,
+  WeekPlan,
+} from '@/components/ReadingFigures'
 
 /** 提示框。MDX 里：<Callout kind="do" title="现在就做">…</Callout> */
 export function Callout({
@@ -69,4 +78,11 @@ export const mdxComponents: MDXComponents = {
   Callout,
   Eyebrow,
   Lede,
+  Figure,
+  TrustLadder,
+  TwoLoops,
+  TrustSteps,
+  ClosedLoop,
+  FixPriority,
+  WeekPlan,
 }
