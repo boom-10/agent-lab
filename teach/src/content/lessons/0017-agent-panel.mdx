@@ -1,0 +1,245 @@
+<Eyebrow>第 0017 节 · 约 90 分钟 · 做出一个能放进简历的东西</Eyebrow>
+
+# 聊天面板：<br/>把前三章接成一个能演示的作品
+
+<Lede>这一节不教新概念。它把 SSE 解析、工具拼装、审批、取消、循环接成一个页——也就是 A 线岗位面试时你手里拿的那个东西。</Lede>
+
+## 先跑起来再改
+
+```bash
+cd ~/Desktop/Personal/agent-lab/lab
+npm run mock     # 终端 1：mock（39001）
+npm run web      # 终端 2：前端（5273）
+
+# 浏览器打开 http://localhost:5273
+```
+
+**第一步：什么都不改，先让它跑起来。**
+
+- 如果 `src/stream.ts` 的 TODO 还没写完，页面会显示「还没实现，先完成 TODO 1、2」。
+- 写完就能看到文字流式输出（带跳动的光标）。
+
+**先看到能跑，再动手改。** 上来就改代码的人，最后分不清是自己改坏的还是本来就坏的。
+
+## 现在这个版本有什么
+
+`src/App.tsx` 已经给了：
+
+| 部分 | 状态 |
+| --- | --- |
+| 消息列表、用户/助手气泡 | ✅ 有 |
+| 流式文字追加、光标动画 | ✅ 有 |
+| 工具调用拼装（调 `ToolCallAssembler`） | ✅ 接了，但**没渲染** |
+| 停止按钮 | ⬜ TODO C |
+| 工具卡片 | ⬜ TODO A |
+| 审批按钮 | ⬜ TODO B |
+| 执行工具并回灌 | ⬜ TODO B |
+
+## 三个 TODO
+
+### TODO A · 工具卡片
+
+位置在 `App.tsx` 里那个注释块（「TODO A · 这里是工具卡片的插槽」）。
+
+`m.calls` 是 `AssembledToolCall[]`，每条长这样：
+
+```ts
+{ index: 0, id: 'call_jkcakevp', name: 'get_weather', argsRaw: '{"city":"Ada"}' }
+```
+
+验收标准：
+
+1. 显示**工具名** + **参数**（`argsRaw` 是字符串，可以 `JSON.parse` 后格式化显示）
+2. 三种状态用不同颜色：等审批 / 已允许 / 已拒绝
+3. 参数流式增长时卡片跟着变（现在代码里已经是边流边 patch 了）
+
+<Callout kind="do" title="给一个具体的判断标准">
+
+做完之后问自己：**用户看到这张卡片，知不知道「这次要改什么」？**
+
+只显示 `get_weather` 不够——要显示 `city: "Ada"`。
+
+如果参数很长（比如一整个文件内容），显示前 2 行 + 「展开」。
+
+</Callout>
+
+### TODO B · 审批 + 执行回灌
+
+这是这个作品的核心价值。分两半：
+
+**前半：拦下来问用户。**
+
+```ts
+const decision = await gateRef.current.request({
+  id: call.id,
+  tool: call.name,
+  args,
+  risk: riskOf(call.name),
+})
+
+syncPending()   // await 前后都要调，让界面知道现在有几条在等
+```
+
+注意 `gateRef` 是 `useRef` 存的——闸门不是 React 状态，它的 `pending` 变化不会触发重渲染，要手动 `syncPending()` 搬进 state。
+
+**后半：执行完把结果塞回去再问一次。**
+
+这就是第 3 章那个循环，只是搬进了 React。具体的消息形状（原生协议，和你练习 06 里一模一样）：
+
+```ts
+// 发第一次请求时用的 messages
+const messages = [{ role: 'user', content: q }]
+
+// 拿到 tool_calls 并执行完之后，追加两条：
+messages.push({
+  role: 'assistant',
+  content: null,                       // 调工具时 content 是 null
+  tool_calls: calls.map((c) => ({
+    id: c.id,                          // ← 拼装器里那个 id，原样带回来
+    type: 'function',
+    function: { name: c.name, arguments: c.argsRaw },
+  })),
+})
+messages.push({
+  role: 'tool',
+  tool_call_id: calls[0].id,           // ⚠️ 必须和上面那个 id 一模一样，否则 400
+  content: '北京：晴，22°C',            // executeTool 的返回值
+})
+
+// 然后拿这个 messages 再发一次请求，这次 finish_reason 会是 'stop'，
+// content 就是自然语言回答。
+```
+
+一个调用一条 `tool` 消息，**不能漏**。漏了服务端直接 400（第 0011 节贴过那两条报错原文）。
+
+验收标准：
+
+1. 只读工具不问用户（闸门内部已处理）
+2. 拒绝要在界面上显示「已拒绝」，**不能静默**
+3. 允许的真的执行，结果回灌，最终拿到自然语言回答
+4. 整个过程界面上看得到（哪一步在跑）
+
+**只做「显示 + 拒绝」算及格；做完整回灌才是这个作品的价值。**
+
+### TODO C · 停止按钮
+
+三行的事：
+
+```ts
+abortRef.current?.abort()      // 断流
+gateRef.current.cancelAll()    // 断等审批的
+syncPending()
+```
+
+验收标准：
+
+1. 已收到的内容**保留**，不清空（第 0009 节讲的）
+2. 界面上标记「已停止」
+3. 输入框恢复可用（`busy` 要变回 false）
+4. 停止后不会再冒出新内容
+
+## 四个容易踩的坑
+
+**① 每个 chunk 都 setState。**
+
+现在代码里是每收到一块就 `patch()` 一次。mock 的 chunk 少，看不出问题；真实 API 一秒能来几十块，每次都重渲染整个列表会明显卡。
+
+标准做法是**缓冲 + rAF 合并**：
+
+```ts
+let buf = ''
+let raf = 0
+const flush = () => { patch(m => ({ content: m.content + buf })); buf = ''; raf = 0 }
+// 收到 text 时：
+buf += d.text
+if (!raf) raf = requestAnimationFrame(flush)
+```
+
+一帧最多渲染一次。这个改法自己加上去，算加分项。
+
+**② 用 index 当 React key。**
+
+`m.calls.map((c, i) => <Card key={i} />)` —— 流式增长时 key 会错位，卡片状态（比如「已允许」）跳到别的卡片上。
+
+用 `call.id`。id 在第一块就来，全程不变。
+
+**③ StrictMode 导致请求发两次。**
+
+开发模式下 React 会把 effect 跑两次。如果你的发送逻辑放在 `useEffect` 里，会看到两个请求。
+
+现在代码把发送放在按钮回调里，不受影响——**这是个有意的设计**。真实项目里要小心。
+
+**④ `useRef` 存的闸门在重渲染时不会重建。**
+
+`useRef(new ApprovalGate())` 里那个 `new` **每次渲染都会执行**（只是结果被丢掉），但只有第一次的实例被保留。所以闸门里不能放「必须在构造时读到的 props」——读到的是第一次渲染的值。
+
+现在闸门里只有运行时数据，没问题。要知道这个陷阱。
+
+## 做完长什么样
+
+一个能演示的面板，应该能回答这五个问题：
+
+1. 文字是**流式**出来的吗？（演示：看到光标跳动）
+2. 工具调用能**看到参数**吗？（演示：卡片上有 `city: "Ada"`）
+3. 危险操作会**停下来问**吗？（演示：输入「删掉 a.txt」→ 弹出审批）
+4. 能**中途停止**吗？（演示：生成到一半点停止）
+5. 停止后已生成的内容**还在**吗？（演示：内容保留 + 「已停止」标记）
+
+面试时你就开着这个页面，一边操作一边讲这五件事。**这比背概念有说服力得多。**
+
+## 该怎么讲这个作品
+
+如果在面试里被问到，按这个顺序讲（每段 30 秒）：
+
+| 讲什么 | 说什么 |
+| --- | --- |
+| 为什么要自己做 | 「框架的聊天组件都藏了 SSE 细节，我想搞清楚流式 tool_call 到底怎么拼」 |
+| 最难的部分 | 「tool_call 的 arguments 是 4 字符一段切开来的，id 只在第一块出现，必须等 finish_reason 才能解析」 |
+| 前端的特殊问题 | 「浏览器不能用 EventSource（只能 GET），所以 fetch + 手撸 buffer + TextDecoder stream」 |
+| 安全考虑 | 「key 不能进浏览器，所以配了 proxy；危险工具按可逆性分级审批」 |
+| 如果继续做 | 「chunk 渲染要上 rAF 合并；再往上要做多轮循环和上下文压缩」 |
+
+## 面试映射
+
+| 面试会问 | 这一节给你的答案 |
+| --- | --- |
+| 讲讲你做过的一个 Agent 前端。 | 见上面「怎么讲」那张表，配合页面演示。 |
+| 流式渲染性能怎么优化？ | 缓冲 + `requestAnimationFrame` 合并，一帧最多一次 setState；列表用稳定 id 做 key。 |
+| 你遇到过最难调的问题？ | 流式 tool_call 的拼装（分片 + id 只来一次 + 必须等 finish_reason），以及 `cancelAll` 忘了做导致 Promise 泄漏、busy 卡死。 |
+
+## 延伸阅读
+
+- [React：useRef 的「不重建」语义](https://react.dev/reference/react/useRef)
+- [waylandz 第 25 章「Human-in-the-loop」](https://waylandz.com/ai-agent-book/)
+
+## 检验一下
+
+<Quiz
+  n={1}
+  of={3}
+  q="工具卡片列表用 `index` 当 React key，流式增长时会怎样？"
+  options={['没影响', 'key 错位，卡片状态（已允许/已拒绝）会跳到别的卡片上', '会报错崩掉']}
+  answer={1}
+  ok="对。列表增长时 index 会重新编号，React 复用了错误的 DOM 节点。要用 call.id。"
+  no="再想想。key 的作用是让 React 认出「这是同一条」。"
+/>
+
+<Quiz
+  n={2}
+  of={3}
+  q="每个 SSE chunk 都 setState 一次，最该改什么？"
+  options={['换成 useReducer', '缓冲累积 + requestAnimationFrame 合并，一帧最多渲染一次', '加 useMemo']}
+  answer={1}
+  ok="对。真实 API 一秒几十块 chunk，每次都重渲染整个列表会卡。合并到每帧一次就够。"
+  no="再想想。问题在「渲染次数」，不在状态管理方式。"
+/>
+
+<Quiz
+  n={3}
+  of={3}
+  q="面试时演示这个作品，最有说服力的是哪种讲法？"
+  options={['说用了 React 19 和 Vite', '讲清楚流式 tool_call 的拼装难点、key 为什么不能进浏览器、审批按可逆性分级', '说代码有多少行']}
+  answer={1}
+  ok="对。技术选型谁都会说；能讲清「这里为什么必须这么做」才是你的判断力。"
+  no="再想想。面试官想听的是你踩过什么坑、为什么这样设计。"
+/>

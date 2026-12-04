@@ -181,9 +181,9 @@ export const chapters: Chapter[] = [
     title: '第 5 章 · Agent 前端',
     subtitle: '流式渲染、工具调用的可视化、审批、取消',
     items: [
-      { slug: 'lessons/0015-stream-ui', title: '流式渲染与 tool_call 拼装', minutes: 40, wip: true },
-      { slug: 'lessons/0016-approval-cancel', title: '审批与取消', minutes: 35, wip: true, books: [bookRef('waylandz', 'ch41'), bookRef('waylandz', 'ch25')] },
-      { slug: 'lessons/0017-agent-panel', title: '聊天面板（作品）', minutes: 90, wip: true },
+      { slug: 'lessons/0015-stream-ui', title: '流式渲染与 tool_call 拼装', minutes: 40 },
+      { slug: 'lessons/0016-approval-cancel', title: '审批与取消', minutes: 35, books: [bookRef('waylandz', 'ch41'), bookRef('waylandz', 'ch25')] },
+      { slug: 'lessons/0017-agent-panel', title: '聊天面板（作品）', minutes: 90 },
     ],
   },
   {

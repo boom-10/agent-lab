@@ -1,0 +1,209 @@
+<Eyebrow>第 0016 节 · 约 35 分钟 · 写一个审批闸门</Eyebrow>
+
+# 审批：<br/>让 Agent 在危险操作前停下来等人
+
+<Lede>第 0009 节讲了「用户能停下 Agent」。这一节反过来：Agent 要能停下来等用户点头。</Lede>
+
+## 一个真实的风险
+
+模型决定调用 `delete_repo`。你的循环会真的去执行——因为在它眼里，这和 `get_weather` 没有区别。
+
+第 3 章的循环写得很干净，但它有一个盲区：**它不区分「查天气」和「删仓库」。**
+
+这是 Agent 前端必须解决的第一类问题。工业界的做法都一样：**在「模型决定」和「真的执行」之间插一道闸门。**
+
+## 闸门怎么把循环挂起
+
+关键技巧：用一个**还没 resolve 的 Promise** 把循环停住。
+
+```ts
+const decision = await gate.request(call)   // ← 循环停在这一行
+if (decision === 'allow') executeTool(call)
+```
+
+`await` 会一直等。用户在界面上点「允许」时，我们才 `resolve`：
+
+```ts
+gate.resolve(call.id, 'allow')   // ← 这一行让上面的 await 继续
+```
+
+这不是什么框架魔法，就是最普通的 Promise。JS 里「等一个外部事件」的标准写法。
+
+## 按「可逆性」分级，不按「重要性」
+
+哪些操作要审批？
+
+很多人的第一反应是「重要的要审批」。这个标准有问题：**「重要」是主观的，Agent 判断不了。**
+
+用客观标准：**这个操作能不能撤销？**
+
+| 等级 | 例子 | 要不要审批 | 为什么 |
+| --- | --- | --- | --- |
+| `read` | `get_weather`、`search` | 不要 | 什么都没改，重来一次也没成本 |
+| `write` | `write_file`、`submit` | 要 | 改了，但能改回来（git checkout） |
+| `irreversible` | `delete_file`、`pay`、`send_email` | 要 | 发出去就收不回来 |
+
+<Callout kind="do" title="为什么 read 不该问">
+
+只读操作也弹窗，用户三天就会养成「无脑点允许」的习惯——那时候你的审批就完全失效了。
+
+**审批的价值来自「它很少出现」。** 每一百次操作里只弹一两次，用户才会真的看。
+
+</Callout>
+
+## 闸门要满足的四条
+
+**① 只读直接放行。** 不进 pending，不打扰用户。
+
+**② 危险的挂起。** 进 `pending`（UI 读它来渲染按钮），返回一个挂起的 Promise。
+
+**③ `resolve` 时先删再放行。** 顺序很重要：
+
+```ts
+resolve(id, decision) {
+  const call = this.pending.get(id)
+  const res = this.resolvers.get(id)
+  if (!call || !res) return          // 用户可能连点两次，静默忽略
+
+  if (decision === 'always-allow') this.alwaysAllowed.add(call.tool)
+
+  this.pending.delete(id)            // ← 先删
+  this.resolvers.delete(id)
+  res(decision)                      // ← 再放行
+}
+```
+
+反过来（先 `res` 后删）会让 React 先收到「已决定」再收到「还在 pending」，界面上闪一下。
+
+**④ `cancelAll` 必须存在。** 这是最容易漏的一条。
+
+用户点了「停止」，正在等审批的那几个 Promise 如果没人 resolve，会**永远挂着**——它们捕获的闭包、状态都释放不掉。这是真的内存泄漏。
+
+```ts
+cancelAll() {
+  for (const [id, res] of [...this.resolvers]) {
+    this.pending.delete(id)
+    this.resolvers.delete(id)
+    res('deny')
+  }
+}
+```
+
+注意 `[...this.resolvers]` 那个展开：一边遍历一边删 Map 会导致跳项，必须先拍快照。
+
+## 「以后都允许」的边界
+
+`always-allow` 很方便，但要划清边界：
+
+| 该记住 | 不该记住 |
+| --- | --- |
+| 同一次会话内的工具名 | 跨会话的永久授权 |
+| `read` 和安全的 `write` | `irreversible` 永远不该被记住 |
+
+我在 `riskOf()` 里把 `delete_file`、`pay`、`send_email` 归到 `irreversible`，就是给这条留的余地——**你可以让 UI 对 `irreversible` 不显示「以后都允许」按钮。**
+
+<Callout kind="warn" title="别把审批做成摆设">
+
+三个常见的失效方式：
+
+1. **什么都问** → 用户养成无脑点允许的习惯。
+2. **只显示工具名** → 用户不知道要改什么，只能盲信。必须显示**参数**。
+3. **默认允许 + 倒计时** → 用户离开一下就自动通过了，等于没有。
+
+审批界面的核心信息只有一条：**这次操作会改变什么。** 参数比按钮重要。
+
+</Callout>
+
+## 取消：两条路要都断开
+
+用户点「停止」，实际上有两件事在跑：
+
+```text
+① 正在流式传输的请求  → AbortController
+② 正在等审批的调用    → gate.cancelAll()
+```
+
+**只做 ① 会漏掉 ②。** 而 ② 不出来，你的 `finally` 也永远执行不到（因为 `await` 没结束），`busy` 状态卡住，输入框一直不可用。
+
+所以停止按钮的标准写法是两行：
+
+```ts
+const stop = () => {
+  abortRef.current?.abort()      // 断流
+  gateRef.current.cancelAll()    // 断审批
+}
+```
+
+已收到的内容要保留——这条第 0009 节讲过，不重复。
+
+## 你的产出
+
+```bash
+cd ~/Desktop/Personal/agent-lab/lab
+npm run mock        # 终端 1
+npm run ex:web      # 终端 2
+```
+
+`lab/web/src/approval.ts` 里一个 TODO，实现 `ApprovalGate` 的三个方法。
+
+自检里第 20–33 项（共 14 项）在验这个闸门，都是真的在验行为，不是验代码长什么样：
+
+```text
+✅ 只读操作直接放行 / 不打扰用户
+✅ 不可逆操作会挂起等人
+✅ 挂起的调用能显示在 UI 上
+✅ 点允许后 Promise 得到 allow
+✅ always-allow 放行当前这次 / 记住工具名
+✅ 停止前有两个在等 → cancelAll 全部拒绝 → pending 清空
+✅ resolve 未知 id 不抛错
+✅ 风险分级三档
+```
+
+其中「`cancelAll` 把所有挂起的都拒绝」那两项，就是在验第 ④ 条——**没有 `cancelAll` 的话，那两个 Promise 会让自检永远卡住。** 卡住本身就是最真实的失败。
+
+## 面试映射
+
+| 面试会问 | 这一节给你的答案 |
+| --- | --- |
+| Agent 执行危险操作怎么管控？ | 在「模型决定」和「真的执行」之间插闸门：按可逆性分级，不可逆的挂起等人，用 Promise suspend 循环。 |
+| 怎么按可逆性分级？ | read 放行 / write 审批 / irreversible 审批且不给「以后都允许」。 |
+| 审批界面最关键的信息是什么？ | 参数——这次具体要改什么。只给工具名等于让用户盲信。 |
+| 用户点停止时要做什么？ | 两件：`abort()` 断流 + `cancelAll()` 断审批。只做前者会卡住 busy 状态。 |
+
+## 延伸阅读
+
+- [waylandz 第 41 章「权限与沙箱」](https://waylandz.com/ai-agent-book/)
+- [waylandz 第 25 章「Human-in-the-loop」](https://waylandz.com/ai-agent-book/)
+- [本课课外阅读：土豆姐的 Bot 方法论](/readings/poteto-methodology) —— 她把「花钱、公开发布、对外发消息」列为必须人工确认的三件事
+
+## 检验一下
+
+<Quiz
+  n={1}
+  of={3}
+  q="`get_weather` 这种只读工具也要弹审批，问题在哪？"
+  options={['没问题，更安全', '用户会养成无脑点允许的习惯，真危险时也不看了', '会让程序变慢']}
+  answer={1}
+  ok="对。审批的价值来自它很少出现。什么都问等于什么都没问。"
+  no="再想想。审批次数太多会磨掉用户的注意力。"
+/>
+
+<Quiz
+  n={2}
+  of={3}
+  q="`resolve()` 里为什么要「先从 pending 删掉，再 resolve Promise」？"
+  options={['性能更好', '反过来会让 React 先收到「已决定」再收到「还在 pending」，界面闪一下', '没有区别']}
+  answer={1}
+  ok="对。顺序影响状态更新的时序，React 会看到中间态。"
+  no="再想想。这是个时序问题，不是性能问题。"
+/>
+
+<Quiz
+  n={3}
+  of={3}
+  q="用户点「停止」时只调了 `abort()`，没调 `cancelAll()`，会发生什么？"
+  options={['没影响，abort 就够了', '等审批的 Promise 永远挂着，busy 状态卡住，输入框一直不可用', '会崩']}
+  answer={1}
+  ok="对。await 没结束，finally 执行不到，状态就锁死了。同时那些闭包也释放不掉。"
+  no="再想想。abort 断的是网络请求，管不到等审批的 Promise。"
+/>

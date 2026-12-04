@@ -543,3 +543,44 @@ TanStack Router 的客户端导航里：
 2. 说明文字 y 坐标压在证据条上 → 重排垂直分区
 3. 时间轴 7 列文字超宽互相重叠 → 每列文案压到 ≤ 9 字、允许两行
 **结论：手写 SVG 必须逐图截图目检，代数式核对坐标不可靠。**
+
+## ★ 第 5 章交付：Agent 前端（2026-12-04）
+
+三节：0015 流式渲染与 tool_call 拼装、0016 审批与取消、0017 聊天面板（作品）。
+
+**为什么这一章要开一个新前端项目**：前三章的练习都是 Node 脚本，但「Agent 前端」这个岗位
+考的是浏览器里的东西。learner 本身是前端工程师，用 Vite + React 是他的主场，
+而且 0017 明确是「作品」——要能放进简历、面试时打开演示。
+
+### lab/web/ 结构
+
+- Vite 8 + React 19 + TS，独立 package.json（在 lab/web 内 npm install）
+- `vite.config.ts` 配 `/api` proxy 到 mock（39001）——**这是重点教学点**：
+  key 不能进浏览器，真实项目必须走后端代理
+- `src/stream.ts`：parseSSELines + ToolCallAssembler（两个 TODO，纯函数）
+- `src/approval.ts`：ApprovalGate（一个 TODO，Promise 挂起）
+- `src/App.tsx`：能跑的面板，三处 TODO（工具卡片 / 审批 / 停止）
+- `check.ts`：33 项自检，前 13 项纯函数、后 20 项真打 mock
+- 根目录加了 `npm run web` / `npm run ex:web`
+
+### 实测教学素材
+
+- 真实流式 tool_call 的 7 个 chunk（id/name 只在首块、arguments 四字符一段切）
+- EventSource 只能 GET，所以浏览器必须 fetch 手撸（这是真实的面试考点）
+
+### 自检抓出的一个真 bug（写进课里了）
+
+我第一版 `parseSSELines` 用 `buffer.split('\n\n')`，看起来对，
+但 `"\r\n\r\n"` 里根本没有 `\n\n` 这个子串，CRLF 服务端会一个事件都切不出来。
+必须先 `replace(/\r\n/g, '\n')` 再切。**这是自检的第 5 项抓出来的。**
+
+### 数字对不上的自我修正
+
+第一稿在 0015 写「自检 34 项 / 最后 11 项」、0016 写「12 项」，
+实际跑出来是 33 项、分组 5/8/20、审批 14 项。全部按实测数字改正。
+
+### 这一章与前面章节的接续
+
+- 0015 用第 0002 节的 SSE 知识，但补了浏览器特有的三个坑（EventSource、汉字截断、跨块事件）
+- 0016 是第 0009 节的镜像：那次是「用户停 Agent」，这次是「Agent 停下来等用户」
+- 0017 把第 3 章的循环搬进 React，并给了完整的 messages 形状（含 tool_call_id 必须一致）

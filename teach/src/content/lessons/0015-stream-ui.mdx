@@ -1,0 +1,261 @@
+<Eyebrow>第 0015 节 · 约 40 分钟 · 写两个纯函数（练习 08）</Eyebrow>
+
+# 流式渲染：<br/>为什么浏览器里只能用 fetch 手撸
+
+<Lede>前四章你在 Node 里读流。这一节搬到浏览器——会遇到三个 Node 里没有的坑。</Lede>
+
+## 第一个坑：EventSource 用不了
+
+提到浏览器读 SSE，大部分人会想到 `EventSource`。但它有个硬限制：
+
+```ts
+// 只能 GET，不能带 body
+const es = new EventSource('/api/chat/completions')   // ← 死路
+```
+
+`chat/completions` 必须是 **POST**，还要带 `messages`、`tools`、`stream: true` 这些 body 字段。
+
+所以浏览器里只有一条路：`fetch` + 自己读 `res.body`。和你第 0002 节在 Node 里做的完全一样。
+
+```ts
+const res = await fetch('/api/chat/completions', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ model, messages, stream: true, stream_options: { include_usage: true } }),
+})
+
+for await (const piece of res.body) {
+  // piece 是 Uint8Array，不是字符串
+}
+```
+
+## 第二个坑：一个汉字会被切成两半
+
+`res.body` 给你的是**字节块**，切点由网络决定，**不看字符边界**。
+
+一个汉字在 UTF-8 里占 3 个字节。所以 `"北京天气"` 可能被切成：
+
+```text
+chunk 1: [北的3字节] [京的3字节] [天的第1字节]
+chunk 2: [天的第2-3字节] [气的3字节]
+```
+
+如果你每块都 `new TextDecoder().decode(piece)`，第二块开头那两个字节单独解码就是乱码（`�`）。
+
+正确写法只有一个参数的区别：
+
+```ts
+const dec = new TextDecoder()
+dec.decode(piece, { stream: true })   // ← stream: true 会把不完整的字节留在内部，等下一块
+```
+
+## 第三个坑：一个事件可能跨两个 chunk
+
+SSE 用空行分隔事件：
+
+```text
+data: {"choices":[...]}
+
+data: {"choices":[...]}
+```
+
+但网络切块也是随机的，所以你收到的 buffer 可能是：
+
+```text
+chunk 1: 'data: {"choi'
+chunk 2: 'ces":[...]}\n\ndata: {"choices...'
+```
+
+**必须有一个跨轮的 buffer**，每次只处理「完整的事件」，最后那段不完整的留到下一轮。
+
+```ts
+let buffer = ''
+for await (const piece of res.body) {
+  buffer += dec.decode(piece, { stream: true })
+  const { events, rest } = parseSSELines(buffer)   // ← 你的 TODO 1
+  buffer = rest
+  for (const raw of events) { ... }
+}
+```
+
+`parseSSELines` 就是这个「切分器」，它是纯函数，可以单独测。这也是你这一节的第一个练习。
+
+## 一个被自检抓出来的坑：先统一换行
+
+我第一版这样写：
+
+```ts
+const parts = buffer.split('\n\n')
+```
+
+看起来对。但有的服务端用 `\r\n`，事件分隔是 `\r\n\r\n`。
+
+而 `"\r\n\r\n".split('\n\n')` 的结果是 **一整段**——因为这个字符串里根本没有 `\n\n` 这个子串（`\r` 把它们隔开了）。
+
+所以必须先归一化：
+
+```ts
+const parts = buffer.replace(/\r\n/g, '\n').split('\n\n')
+```
+
+这个 bug 是我写完自以为对了、被自检的 `\r\n` 用例抓出来的。**你写的时候直接用归一化版本。**
+
+## 第二个 TODO：拼装 tool_call
+
+这是流式下最麻烦的部分。我们让 mock 真的流式返回一次工具调用，抓到的 **7 个 chunk（原样）**：
+
+```text
+#1  delta = { role:'assistant', content:'我来调用工具。' }              finish=null
+#2  delta = { tool_calls:[{ index:0, id:'call_jkcakevp',
+                            type:'function',
+                            function:{ name:'get_weather', arguments:'' } }] }   finish=null
+#3  delta = { tool_calls:[{ index:0, function:{ arguments:'{"ci' } }] }   finish=null
+#4  delta = { tool_calls:[{ index:0, function:{ arguments:'ty":' } }] }   finish=null
+#5  delta = { tool_calls:[{ index:0, function:{ arguments:'"Ada' } }] }   finish=null
+#6  delta = { tool_calls:[{ index:0, function:{ arguments:'"}' } }] }     finish=null
+#7  delta = {}                                                          finish='tool_calls'
+```
+
+三个必须看出来的点：
+
+**① `id` 和 `name` 只出现在第一个分片。** 后面 5 块只有 `arguments`。所以你不能「每块覆盖」，只能「有就记住」。
+
+**② `arguments` 是被切开的。** 拼起来才合法：
+
+```text
+'' + '{"ci' + 'ty":' + '"Ada' + '"}'  =  '{"city":"Ada"}'
+```
+
+如果你拿 #3 那块直接 `JSON.parse('{"ci')`，必然崩。
+
+**③ `index` 用来区分同时调多个工具。** 两个工具交错到来时（#2 是 index 0，#3 也是 index 0，但可能是 0、1、0、1 交错），要靠 `index` 分别累加，不能靠「第几个出现的」。
+
+<Callout kind="warn" title="为什么必须等 finish_reason">
+
+你不能在收到第一个 tool_call 分片时就去执行工具——参数还没到齐。
+
+唯一可靠的判断是 `finish_reason` 变成非 `null`（这里是 `'tool_calls'`）。那一刻所有分片都到齐了，可以 `JSON.parse` 了。
+
+这也是第 0011 节那条规则的由来：**循环的出口只有 `finish_reason`。**
+
+</Callout>
+
+## 拼装器长什么样
+
+```ts
+class ToolCallAssembler {
+  private map = new Map<number, AssembledToolCall>()
+
+  push(fragment) {
+    // 按 index 找到累积器，缺就新建
+    // id 有就存、name 有就存、argsFragment 有就**追加**
+  }
+  list()      // 按 index 排序返回
+  parseArgs() // 把 argsRaw JSON.parse，失败返回 {ok:false} 而不是抛
+}
+```
+
+用完之后你拿到的是：
+
+```ts
+[{ index: 0, id: 'call_jkcakevp', name: 'get_weather', argsRaw: '{"city":"Ada"}' }]
+```
+
+注意是 `argsRaw`（字符串）——**要不要解析是调用方的事**，拼装器只负责拼。这样万一模型给了坏 JSON，你还能把原文显示出来。
+
+## 你的产出
+
+这一章的练习不在 Node 里跑脚本了，是一个真的前端项目：
+
+```bash
+cd ~/Desktop/Personal/agent-lab/lab
+npm run mock        # 终端 1：mock 服务（39001）
+npm run ex:web      # 终端 2：自检（纯函数，不需要浏览器）
+npm run web         # 终端 3：前端 dev server（5273）
+```
+
+`lab/web/` 是一个 Vite + React 项目。这一节要完成 `src/stream.ts` 里的两个 TODO：
+
+1. `parseSSELines()` —— 切事件
+2. `ToolCallAssembler.push()` —— 拼分片
+
+自检一共 33 项，分三组：
+
+- **第 1–5 项**：`parseSSELines` 的边界（两个事件 / 半个事件 / `[DONE]` / `\r\n`）
+- **第 6–13 项**：拼装（一条 5 个分片 / 两条交错）
+- **第 14–33 项**：真的打 mock，验证整条链路（这组要 mock 在跑，否则会报连不上）
+
+这一节只需要让**前三组的前两组**（共 13 项）变绿；剩下的要靠下一节的审批闸门。
+
+## 原理：为什么浏览器里要放个 proxy
+
+看 `vite.config.ts`：
+
+```ts
+server: {
+  proxy: {
+    '/api': { target: 'http://127.0.0.1:39001', changeOrigin: true, rewrite: (p) => p.replace(/^\/api/, '') },
+  },
+}
+```
+
+浏览器请求 `/api/chat/completions`，Vite 转发到 mock。两个好处：
+
+1. **没有 CORS 问题**——请求是服务端发的。
+2. **更重要的**：真实 API 需要 key。**key 绝对不能出现在浏览器代码里**——打进 bundle 的任何字符串，用户按 F12 就能看到。
+
+所以真实项目的结构永远是：
+
+```text
+浏览器  →  你自己的后端  →  模型 API
+          （key 在这里）
+```
+
+这个 proxy 就是「你自己的后端」的最小替身。面试问「前端怎么调模型」，这就是标准答案。
+
+## 面试映射
+
+| 面试会问 | 这一节给你的答案 |
+| --- | --- |
+| 浏览器怎么接流式响应？ | `fetch` + 读 `res.body`。`EventSource` 只能 GET，用不了 POST。 |
+| 流式渲染要注意什么？ | 三件事：`TextDecoder({stream:true})` 防汉字截断、跨轮 buffer 防事件截断、按 `finish_reason` 判完成。 |
+| 流式 tool_call 怎么处理？ | id/name 只在首块，arguments 分片累加，用 index 区分多工具，等 `finish_reason` 再解析。 |
+| 前端能直接调模型 API 吗？ | 不能，key 会暴露。必须走后端代理。 |
+
+## 延伸阅读
+
+- [MDN：Streams API](https://developer.mozilla.org/en-US/docs/Web/API/Streams_API)
+- [MDN：TextDecoder 与 stream 选项](https://developer.mozilla.org/en-US/docs/Web/API/TextDecoder/decode)
+- [waylandz 第 22 章「可观测性」（流式事件也是一条 trace）](https://waylandz.com/ai-agent-book/)
+
+## 检验一下
+
+<Quiz
+  n={1}
+  of={3}
+  q="浏览器里为什么不能用 `EventSource` 接模型输出？"
+  options={['因为它不支持流式', '因为它只能发 GET，而 chat/completions 要 POST + body', '因为浏览器不支持 SSE']}
+  answer={1}
+  ok="对。EventSource 只能 GET 且不能带 body，而请求必须 POST 才能传 messages/tools。所以只能 fetch 手撸。"
+  no="再想想。问题出在「怎么发请求」，不在「怎么读响应」。"
+/>
+
+<Quiz
+  n={2}
+  of={3}
+  q="收到第一个 tool_call 分片（arguments 是空字符串），能执行工具吗？"
+  options={['能，name 已经有了', '不能，arguments 还没到齐', '能，参数为空就当默认值']}
+  answer={1}
+  ok="对。arguments 是分片拼起来的，只有 finish_reason 变成非 null 才说明到齐了。早解析只会拿到坏 JSON。"
+  no="再想想。那 7 个 chunk 里，arguments 被切成了 4 段。"
+/>
+
+<Quiz
+  n={3}
+  of={3}
+  q="`TextDecoder` 的 `{ stream: true }` 参数解决什么问题？"
+  options={['让解码更快', '一个汉字占 3 字节，可能被切在两个 chunk 里，它会留下不完整字节等下一块', '自动识别编码']}
+  answer={1}
+  ok="对。不带这个参数，每块独立解码，被切断的汉字会变成乱码。"
+  no="再想想。和字符的字节长度有关。"
+/>
