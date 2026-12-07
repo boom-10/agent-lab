@@ -55,8 +55,31 @@
  *
  * 还没写时请 throw new Error('还没写')。
  */
-export function parseSSELines(buffer: string): { events: string[]; rest: string } {
-  throw new Error('还没写')
+export function parseSSELines(buffer: string): {
+  events: string[];
+  rest: string;
+} {
+  buffer = buffer.replace(/\r\n/g, "\n");
+  let events: string[] = [];
+  let rest = "";
+  let bufferList = buffer.split("\n\n");
+  bufferList.forEach((line) => {
+    line = line.trim();
+    if (!line) {
+      return;
+    }
+    if (line.startsWith("data: ")) {
+      let data = line.slice(6);
+      if (data === "[DONE]") {
+        return;
+      }
+      events.push(data);
+    }
+    if (!buffer.endsWith("\n\n")) {
+      rest = bufferList[bufferList.length - 1];
+    }
+  });
+  return { events, rest };
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -99,43 +122,47 @@ export function parseSSELines(buffer: string): { events: string[]; rest: string 
  */
 
 export type ToolCallFragment = {
-  index: number
-  id?: string
-  name?: string
-  argsFragment?: string
-}
+  index: number;
+  id?: string;
+  name?: string;
+  argsFragment?: string;
+};
 
 export type AssembledToolCall = {
-  index: number
-  id: string
-  name: string
-  argsRaw: string
-}
+  index: number;
+  id: string;
+  name: string;
+  argsRaw: string;
+};
 
 export class ToolCallAssembler {
-  private map = new Map<number, AssembledToolCall>()
+  private map = new Map<number, AssembledToolCall>();
 
   push(fragment: ToolCallFragment): void {
-    throw new Error('还没写')
+    throw new Error("还没写");
   }
 
   /** 按 index 排序返回全部累积结果（这份已实现，不用改） */
   list(): AssembledToolCall[] {
-    return [...this.map.values()].sort((a, b) => a.index - b.index)
+    return [...this.map.values()].sort((a, b) => a.index - b.index);
   }
 
   /** 把 argsRaw 解析成对象。JSON 坏了要返回 {ok:false}，不要抛（这份已实现） */
-  parseArgs(index: number): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {
-    const call = this.map.get(index)
-    if (!call) return { ok: false, error: `没有 index=${index} 的调用` }
+  parseArgs(
+    index: number,
+  ):
+    | { ok: true; args: Record<string, unknown> }
+    | { ok: false; error: string } {
+    const call = this.map.get(index);
+    if (!call) return { ok: false, error: `没有 index=${index} 的调用` };
     try {
-      const v = JSON.parse(call.argsRaw)
-      if (v === null || typeof v !== 'object' || Array.isArray(v)) {
-        return { ok: false, error: `不是对象：${call.argsRaw}` }
+      const v = JSON.parse(call.argsRaw);
+      if (v === null || typeof v !== "object" || Array.isArray(v)) {
+        return { ok: false, error: `不是对象：${call.argsRaw}` };
       }
-      return { ok: true, args: v as Record<string, unknown> }
+      return { ok: true, args: v as Record<string, unknown> };
     } catch {
-      return { ok: false, error: `不是合法 JSON：${call.argsRaw}` }
+      return { ok: false, error: `不是合法 JSON：${call.argsRaw}` };
     }
   }
 }
@@ -145,10 +172,10 @@ export class ToolCallAssembler {
  * ══════════════════════════════════════════════════════════════════════════ */
 
 export type Delta =
-  | { type: 'text'; text: string }
-  | ({ type: 'tool_call' } & ToolCallFragment)
-  | { type: 'done'; finishReason: string; usage?: Record<string, unknown> }
-  | { type: 'error'; message: string }
+  | { type: "text"; text: string }
+  | ({ type: "tool_call" } & ToolCallFragment)
+  | { type: "done"; finishReason: string; usage?: Record<string, unknown> }
+  | { type: "error"; message: string };
 
 /**
  * 把一个 fetch 的 Response 变成事件流。
@@ -159,68 +186,74 @@ export type Delta =
  */
 export async function* streamChat(res: Response): AsyncGenerator<Delta> {
   if (!res.ok) {
-    let body = ''
+    let body = "";
     try {
-      body = await res.text()
+      body = await res.text();
     } catch {
       /* 忽略 */
     }
-    yield { type: 'error', message: `HTTP ${res.status} ${body.slice(0, 300)}` }
-    return
+    yield {
+      type: "error",
+      message: `HTTP ${res.status} ${body.slice(0, 300)}`,
+    };
+    return;
   }
   if (!res.body) {
-    yield { type: 'error', message: '响应没有 body（服务端可能返回了非流式内容）' }
-    return
+    yield {
+      type: "error",
+      message: "响应没有 body（服务端可能返回了非流式内容）",
+    };
+    return;
   }
 
-  const dec = new TextDecoder()
-  let buffer = ''
+  const dec = new TextDecoder();
+  let buffer = "";
 
   for await (const piece of res.body as unknown as AsyncIterable<Uint8Array>) {
-    buffer += dec.decode(piece, { stream: true })
-    const { events, rest } = parseSSELines(buffer)
-    buffer = rest
+    buffer += dec.decode(piece, { stream: true });
+    const { events, rest } = parseSSELines(buffer);
+    buffer = rest;
 
     for (const raw of events) {
       let d: {
         choices?: Array<{
           delta?: {
-            content?: string | null
+            content?: string | null;
             tool_calls?: Array<{
-              index: number
-              id?: string
-              type?: string
-              function?: { name?: string; arguments?: string }
-            }>
-          }
-          finish_reason?: string | null
-        }>
-        usage?: Record<string, unknown>
-      }
+              index: number;
+              id?: string;
+              type?: string;
+              function?: { name?: string; arguments?: string };
+            }>;
+          };
+          finish_reason?: string | null;
+        }>;
+        usage?: Record<string, unknown>;
+      };
       try {
-        d = JSON.parse(raw)
+        d = JSON.parse(raw);
       } catch {
-        continue // 半块或坏 JSON，跳过
+        continue; // 半块或坏 JSON，跳过
       }
 
-      const ch = d.choices?.[0]
-      const delta = ch?.delta
+      const ch = d.choices?.[0];
+      const delta = ch?.delta;
 
-      if (delta?.content) yield { type: 'text', text: delta.content }
+      if (delta?.content) yield { type: "text", text: delta.content };
 
       for (const tc of delta?.tool_calls ?? []) {
         yield {
-          type: 'tool_call',
+          type: "tool_call",
           index: tc.index,
           id: tc.id,
           name: tc.function?.name,
           argsFragment: tc.function?.arguments,
-        }
+        };
       }
 
       // ★ 结束信号：finish_reason 不为 null。usage 也只在最后一块才有。
       if (ch?.finish_reason) {
-        yield { type: 'done', finishReason: ch.finish_reason, usage: d.usage }
+        yield { type: "done", finishReason: ch.finish_reason, usage: d.usage };
       }
     }
   }

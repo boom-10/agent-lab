@@ -160,7 +160,9 @@ try {
 }
 
 /* ───── ④ 审批闸门（0016）───── */
-{
+// 这一段单独包 try/catch：0016 还没写时，不能让整个自检崩掉，
+// 否则你看不到前面 SSE 部分的结果。
+try {
   const gate = new ApprovalGate()
 
   // ① 只读的直接放行，不进 pending
@@ -206,6 +208,10 @@ try {
   ok('风险分级：只读', riskOf('get_weather') === 'read', riskOf('get_weather'))
   ok('风险分级：可逆写', riskOf('write_file') === 'write', riskOf('write_file'))
   ok('风险分级：不可逆', riskOf('delete_file') === 'irreversible', riskOf('delete_file'))
+} catch (e) {
+  // 闸门还没实现：只报一条，不刷屏
+  const msg = String((e as Error)?.message ?? e)
+  ok('审批闸门（0016）', false, msg === '还没写' ? '还没写 —— 完成 src/approval.ts 的 TODO' : msg)
 }
 
 console.log('\n  ─────────── 自检 ───────────\n')
