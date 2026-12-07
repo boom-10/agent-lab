@@ -144,7 +144,9 @@ npm run mock        # 终端 1
 npm run ex:web      # 终端 2
 ```
 
-`lab/web/src/approval.ts` 里一个 TODO，实现 `ApprovalGate` 的三个方法。
+**要改的文件：** `lab/web/src/approval.ts`，第 87 / 92 / 97 行三个 `throw new Error('还没写')`，分别对应 `request()`、`resolve()`、`cancelAll()`。
+
+（不在 `lab/exercises/` 下——第 5 章是独立的 Vite 项目，在 `lab/web/`。）
 
 自检里第 20–33 项（共 14 项）在验这个闸门，都是真的在验行为，不是验代码长什么样：
 

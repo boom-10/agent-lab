@@ -225,6 +225,26 @@ class ToolCallAssembler {
 
 ## 你的产出
 
+<Callout kind="note" title="先看练习在哪">
+
+第 0–4 章的练习都在 `lab/exercises/NN-xxx/` 下。**第 5 章不在那里。**
+
+这一章是一个独立的 Vite 项目，在 `lab/web/`（和 `exercises/` 平级）：
+
+```text
+lab/
+├── exercises/          ← 第 0–4 章
+└── web/                ← 第 5 章
+    └── src/
+        ├── stream.ts     ← 这一节的两个 TODO（第 59、119 行）
+        ├── approval.ts   ← 下一节的 TODO
+        └── App.tsx       ← 0017 的三个 TODO
+```
+
+不确定就从仓库根目录跑 `npm run todos`，它会列出所有待写位置和行号。
+
+</Callout>
+
 这一章的练习不在 Node 里跑脚本了，是一个真的前端项目：
 
 ```bash

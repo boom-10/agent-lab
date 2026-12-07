@@ -43,7 +43,8 @@
     "ex:loop": "node exercises/04-agent-loop/loop.ts",
     "ex:react": "node exercises/05-react/react.ts",
     "web": "npm --prefix web run dev",
-    "ex:web": "npm --prefix web run check"
+    "ex:web": "npm --prefix web run check",
+    "todos": "node scripts/todos.mjs"
   },
   "devDependencies": {
     "@deepseek-ai/dsh": "0.2.1-rc.5",
