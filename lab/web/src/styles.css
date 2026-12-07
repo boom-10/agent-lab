@@ -61,3 +61,6 @@ button.ghost { background: transparent; }
 .err { margin-top: 10px; border: 1px solid #f5c2cd; background: #fff1f4; color: #9f1239; border-radius: 10px; padding: 9px 12px; font-size: 13px; font-family: var(--mono); white-space: pre-wrap; }
 .empty { color: var(--ink-faint); font-size: 14px; border: 1px dashed var(--line); border-radius: 12px; padding: 18px; text-align: center; }
 .todo { border-left: 3px solid var(--accent-line); padding-left: 12px; color: var(--ink-soft); font-size: 13px; margin: 14px 0; }
+
+.switch { display: flex; align-items: center; gap: 5px; font-size: 13px; color: var(--ink-soft); cursor: pointer; user-select: none; white-space: nowrap; }
+.switch input { cursor: pointer; accent-color: var(--accent); }

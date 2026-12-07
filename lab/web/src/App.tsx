@@ -70,6 +70,9 @@ export function App() {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [pending, setPending] = useState<PendingCall[]>([])
+  // 是否把 tools 发给模型。默认关：这样先能看清「纯文字流式」，
+  // 做 TODO A/B 时再打开。
+  const [useTools, setUseTools] = useState(false)
 
   const abortRef = useRef<AbortController | null>(null)
   const gateRef = useRef(new ApprovalGate())
@@ -111,7 +114,9 @@ export function App() {
       )
 
     try {
-      const res = await fetch('/api/chat/completions', {
+      // delay=45：让 mock 每块之间停 45ms，这样你能看到流式渲染的过程。
+      // 真实 API 不用这个参数（它的速度由模型决定）。
+      const res = await fetch('/api/chat/completions?delay=45', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: ac.signal,
@@ -120,7 +125,8 @@ export function App() {
           stream: true,
           stream_options: { include_usage: true },
           messages: [{ role: 'user', content: q }],
-          tools: TOOLS, // ← 传了它，模型才会返回 tool_calls
+          // 开关打开才传 tools；不传时模型只会回文字
+          ...(useTools ? { tools: TOOLS } : {}),
         }),
       })
 
@@ -179,7 +185,12 @@ export function App() {
         patch(() => ({ streaming: false }))
       }
     } finally {
-      gateRef.current.cancelAll()
+      // 闸门可能还没实现（0016 的 TODO）。它不该让整个流程崩掉。
+      try {
+        gateRef.current.cancelAll()
+      } catch {
+        /* 还没写，忽略 */
+      }
       syncPending()
       setBusy(false)
       abortRef.current = null
@@ -188,6 +199,11 @@ export function App() {
 
   /** TODO C · 停止按钮 */
   const stop = useCallback(() => {
+    try {
+      gateRef.current.cancelAll()
+    } catch {
+      /* 还没写，忽略 */
+    }
     // 验收标准：
     //   1. 调 abortRef.current?.abort()
     //   2. 正在等审批的那些也要结束（gateRef.current.cancelAll()）
@@ -245,6 +261,10 @@ export function App() {
             }}
             placeholder="试试：北京今天天气怎么样？"
           />
+          <label className="switch" title="打开后模型会返回 tool_calls（需要完成 TODO A/B）">
+            <input type="checkbox" checked={useTools} onChange={(e) => setUseTools(e.target.checked)} />
+            工具
+          </label>
           {busy ? (
             <button onClick={stop} className="ghost">
               停止

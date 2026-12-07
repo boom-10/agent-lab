@@ -151,6 +151,9 @@ const server = createServer(async (req, res) => {
   const varyTool = new URL(req.url, 'http://127.0.0.1').searchParams.get('vary') === '1'
   // ?react=1 让模型改用 ReAct 文本协议（Thought/Action/Observation），不返回 tool_calls
   const reactMode = new URL(req.url, 'http://127.0.0.1').searchParams.get('react') === '1'
+  // ?delay=45 把每个 TCP 写之间的间隔从 8ms 改成 45ms。
+  // 前端演示用：真实模型吐字要几秒，默认 8ms 太快，看不出「流式」的过程。
+  const delayMs = Number(new URL(req.url, 'http://127.0.0.1').searchParams.get('delay') ?? 8)
 
   // ─────────── 非流式 ───────────
   if (!body.stream) {
@@ -256,7 +259,7 @@ const server = createServer(async (req, res) => {
 
   for (const w of writes) {
     res.write(w)
-    await new Promise((r) => setTimeout(r, 8))   // 模拟网络间隔
+    await new Promise((r) => setTimeout(r, delayMs))   // 模拟网络间隔（?delay= 可调）
   }
   res.end()
 })
