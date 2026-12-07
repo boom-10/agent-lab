@@ -78,63 +78,87 @@ export function parseSSELines(buffer: string): {
   rest: string;
 } {
   buffer = buffer.replace(/\r\n/g, "\n");
-  let events: string[] = [];
-  let rest = "";
-  let bufferList = buffer.split("\n\n");
-  bufferList.forEach((line) => {
-    line = line.trim();
-    if (!line) {
-      return;
-    }
-    if (line.startsWith("data: ")) {
-      let data = line.slice(6);
-      if (data === "[DONE]") {
-        return;
-      }
-      events.push(data);
-    }
-    if (!buffer.endsWith("\n\n")) {
-      rest = bufferList[bufferList.length - 1];
-    }
-  });
+  const parts = buffer.replace(/\r\n/g, "\n").split("\n\n");
+  const rest = parts.pop() ?? ""; // ← 关键：最后一段摘出去，不进 events
+  const events: string[] = [];
+
+  for (const raw of parts) {
+    // ← 只遍历确定完整的
+    const line = raw.trim();
+    if (!line || !line.startsWith("data:")) continue;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === "[DONE]") continue;
+    events.push(payload);
+  }
   return { events, rest };
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
- *  TODO 2 · 把分片的 tool_call 拼回完整的一条
+ *  TODO 2 · ToolCallAssembler.push()  —— 拼接累加器
  * ══════════════════════════════════════════════════════════════════════════
  *
- * ★ 这是这一节最容易写错的地方，先看清楚「分片长什么样」。
+ * ── 先搞清楚这个类是干什么的 ──
  *
- * 我们让 mock 真的流式返回一次工具调用，抓到的 7 个 chunk（原样）：
+ * 它就是一张表（this.map，已经建好了）：**index → 一条调用**。
  *
- *   #1  delta = { role:'assistant', content:'我来调用工具。' }        finish=null
- *   #2  delta = { tool_calls:[{ index:0, id:'call_jkcakevp',
- *                              type:'function',
- *                              function:{ name:'get_weather', arguments:'' } }] }   finish=null
- *   #3  delta = { tool_calls:[{ index:0, function:{ arguments:'{"ci' } }] }   finish=null
- *   #4  delta = { tool_calls:[{ index:0, function:{ arguments:'ty":' } }] }   finish=null
- *   #5  delta = { tool_calls:[{ index:0, function:{ arguments:'"Ada' } }] }   finish=null
- *   #6  delta = { tool_calls:[{ index:0, function:{ arguments:'"}' } }] }     finish=null
- *   #7  delta = {}                                                    finish='tool_calls'
+ *   第 1 个工具调用存成 map[0]，第 2 个存成 map[1]，以此类推。
  *
- * 三个必须看出来的点：
+ * 每个格子里装一个 AssembledToolCall：
  *
- *   ① id 和 name **只出现在第一个分片**（#2）。后面的分片只有 arguments。
- *   ② arguments 是 4 个字符一段**切开来的**，必须按顺序拼起来才是合法的 JSON：
- *        '' + '{"ci' + 'ty":' + '"Ada' + '"}'  =  '{"city":"Ada"}'
- *   ③ index 用来区分**同时调多个工具**。两个工具交错到来时，
- *      靠 index 分别累加，不能靠「第几个出现的」。
+ *   { index: 0, id: '', name: '', argsRaw: '' }
+ *     ↑要放进 key     ↑这些是一点一点填进来的
  *
- * 所以 push() 要做的事：按 index 找到对应的累积器，缺就新建，
- * 然后：id 有就存、name 有就存、argsFragment 有就**追加**到 argsRaw 后面。
+ * push() 的活儿：拿到一个碎片，把该填的格子里该改的字段改掉。
  *
- * 输入（Delta 的 tool_call 分支）：
- *   { type:'tool_call', index:0, id:'call_jkcakevp', name:'get_weather', argsFragment:'' }
- *   { type:'tool_call', index:0, argsFragment:'{"ci' }
+ * ── 每次 push 之后，map 应该长什么样（真实分片序列）──
  *
- * 输出（list() 交给你的）：
- *   [{ index:0, id:'call_jkcakevp', name:'get_weather', argsRaw:'{"city":"Ada"}' }]
+ *   初始 map = {}
+ *
+ *   ① push({ index:0, id:'call_jkca', name:'get_weather', argsFragment:'' })
+ *      → { 0: { index:0, id:'call_jkca', name:'get_weather', argsRaw:'' } }
+ *          ↑ 格子不存在，所以先新建一个空壳，再把 id/name 填进去
+ *
+ *   ② push({ index:0, argsFragment:'{"ci' })
+ *      → { 0: { ..., argsRaw:'{"ci' } }
+ *          ↑ 格子已存在，只追加 argsRaw；id/name 没传，保持原样
+ *
+ *   ③ push({ index:0, argsFragment:'ty":' })
+ *      → { 0: { ..., argsRaw:'{"city":' } }
+ *
+ *   ④ push({ index:0, argsFragment:'"Ada' })
+ *      → { 0: { ..., argsRaw:'{"city":"Ada' } }
+ *
+ *   ⑤ push({ index:0, argsFragment:'"}' })
+ *      → { 0: { ..., argsRaw:'{"city":"Ada"}' } }
+ *
+ *   最后 list() 返回：
+ *      [{ index:0, id:'call_jkca', name:'get_weather', argsRaw:'{"city":"Ada"}' }]
+ *
+ * ── 规律只有两条 ──
+ *
+ *   · id 和 name：**有就覆盖，没有就跳过**
+ *     （它们只在第一块出现；后面块里没有，不能覆盖成 undefined）
+ *
+ *   · argsFragment：**有就追加到 argsRaw 后面**（+=），不是覆盖
+ *     （每块只是一小段，覆盖的话最后只剩 '"}'）
+ *
+ * ── 所以代码就四步 ──
+ *
+ *   1. 按 fragment.index 从 this.map 里取；取不到就新建一个空壳塞回去
+ *      （空壳：{ index: fragment.index, id: '', name: '', argsRaw: '' }）
+ *   2. if (fragment.id)  当前.id = fragment.id
+ *   3. if (fragment.name)  当前.name = fragment.name
+ *   4. if (fragment.argsFragment)  当前.argsRaw += fragment.argsFragment
+ *
+ * 三个 if 都不能省。省了第 2、3 个，id 和 name 就是空字符串；
+ * 省了 if 判断直接用 +=，会把 'undefined' 拼进字符串里。
+ *
+ * ── 自检会验什么 ──
+ *
+ *   "拼成 1 条调用"      → list().length === 1
+ *   "id 只来一次也能记住" → list()[0].id === 'call_jkcakevp'
+ *   "arguments 拼对了"    → list()[0].argsRaw === '{"city":"Ada"}'
+ *   "两条交错也能分开"    → 上面这五步换成 index 0/1 交错，结果各归各的
  *
  * 还没写时请 throw new Error('还没写')。
  */
