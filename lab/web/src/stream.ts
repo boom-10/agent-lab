@@ -53,6 +53,24 @@
  *   · 去掉 "data:" 前缀（注意是 5 个字符，不是 6）
  *   · 结果等于 '[DONE]' 的**丢弃**（它不是 JSON）
  *
+ * ★ 最容易错的一点：split 出来的**最后一段可能是半截**。
+ *
+ *   'data: {"a":1}\n\ndata: {"a":2}'.split('\n\n')
+ *     → ['data: {"a":1}', 'data: {"a":2}']
+ *                          ↑ 这一段还没收到结尾的空行，是半截
+ *
+ *   如果你遍历所有段（包括最后一段），这一段的 JSON 会**同时**出现在
+ *   events 和 rest 里：
+ *     · 界面上同一句话重复出现
+ *     · 半截 JSON 解析失败（会被 streamChat 静默跳过）
+ *
+ *   正确做法：**先把最后一段 pop 出来当 rest**，只遍历剩下的完整段。
+ *
+ *     const rest = parts.pop() ?? ''
+ *     for (const raw of parts) { ... }        ← 只遍历确定完整的
+ *
+ *   自检第 3 项（"半个事件留在 rest"）就是抓这个的。
+ *
  * 还没写时请 throw new Error('还没写')。
  */
 export function parseSSELines(buffer: string): {
