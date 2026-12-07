@@ -33,21 +33,81 @@ for await (const piece of res.body) {
 
 `res.body` 给你的是**字节块**，切点由网络决定，**不看字符边界**。
 
-一个汉字在 UTF-8 里占 3 个字节。所以 `"北京天气"` 可能被切成：
+「北京天气」这四个字我们在本地实际编码了一次：
 
 ```text
-chunk 1: [北的3字节] [京的3字节] [天的第1字节]
-chunk 2: [天的第2-3字节] [气的3字节]
+原文: "北京天气"  →  共 12 字节
+字节: E5 8C 97  E4 BA AC  E5 A4 A9  E6 B0 94
+      北(3)     京(3)     天(3)     气(3)
 ```
 
-如果你每块都 `new TextDecoder().decode(piece)`，第二块开头那两个字节单独解码就是乱码（`�`）。
+一个汉字占 **3 个字节**。但网络只认「多少个字节」，不认「哪里是一个字」。所以它完全可能从第 7 个字节处切断——正好切在「天」的中间：
 
-正确写法只有一个参数的区别：
+```text
+chunk1 = 前 7 字节   北(3) 京(3) 天的第1字节
+chunk2 = 后 5 字节   天的第2-3字节  气(3)
+```
+
+### 三种写法，实测结果
+
+我们把这 12 个字节真的切了两半，跑了三种解码方式：
+
+**写法 A（常见错误）：每块独立解码**
 
 ```ts
-const dec = new TextDecoder()
-dec.decode(piece, { stream: true })   // ← stream: true 会把不完整的字节留在内部，等下一块
+const a1 = new TextDecoder().decode(chunk1)   // "北京�"
+const a2 = new TextDecoder().decode(chunk2)   // "��气"
 ```
+
+拼起来是 `"北京���气"`。原文里的「天」不见了，变成 3 个 `�`（U+FFFD，替换字符）。
+
+因为第二块开头那两个字节是「天」的后半截，单独解码时解码器不知道它们属于哪个字，只能各吐一个 `�`。
+
+**写法 B（正确）：同一个 decoder + `stream: true`**
+
+```ts
+const dec = new TextDecoder()                    // ← 循环外，只创建一次
+const b1 = dec.decode(chunk1, { stream: true })  // "北京"    ← 半截字节被留下了
+const b2 = dec.decode(chunk2, { stream: true })  // "天气"
+```
+
+拼起来是 `"北京天气"`，和原文完全一致。
+
+**写法 C（最容易踩）：加了 `stream: true`，但每块都新建 decoder**
+
+```ts
+const c1 = new TextDecoder().decode(chunk1, { stream: true })   // "北京"
+const c2 = new TextDecoder().decode(chunk2, { stream: true })   // "��气"   ← 还是坏的
+```
+
+拼起来是 `"北京��气"`。
+
+**为什么？** `{ stream: true }` 要「记住半截字节」，这个记忆存在 **decoder 实例** 里。你每次都 `new` 一个，状态就清零了——等于这个参数白加。
+
+<Callout kind="warn" title="所以正确的写法只有一种形状">
+
+```ts
+const dec = new TextDecoder()      // ① 循环外只创建一次
+for await (const piece of res.body) {
+  buffer += dec.decode(piece, { stream: true })   // ② 每块都带上 stream: true
+}
+```
+
+两个条件缺一不可：**同一个实例** + **每块都传 `stream: true`**。
+
+写错的表现是界面上偶尔冒出 `�`——不是每次都有，取决于网络恰好在哪切开。这种偶发 bug 最难查。
+
+</Callout>
+
+### 为什么不能等全部收完再解码
+
+你可能会想：那我先把所有字节攒起来，最后一次性 `decode` 不就行了？
+
+可以，但那就**不是流式了**——用户要等全部生成完才看到第一个字。流式的全部意义就是「来一块渲染一块」。
+
+代价是你必须自己处理「块切在字符中间」这件事。`stream: true` 就是官方给的答案。
+
+
 
 ## 第三个坑：一个事件可能跨两个 chunk
 
